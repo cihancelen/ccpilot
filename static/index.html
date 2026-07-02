@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ccpilot · debug</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    margin: 0; padding: 24px; max-width: 980px; margin-inline: auto;
+    background: #0d1117; color: #e6edf3;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #7d8590; margin: 0 0 20px; font-size: 12px; }
+  #status { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+  .up { background: #133a1b; color: #3fb950; }
+  .down { background: #3a1313; color: #f85149; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #7d8590; margin: 28px 0 10px; }
+  .card {
+    border: 1px solid #30363d; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px;
+    background: #161b22;
+  }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .proj { font-weight: 600; }
+  .cwd { color: #7d8590; font-size: 12px; word-break: break-all; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+  .active { background:#1f2937; color:#9ca3af; }
+  .working { background:#12324a; color:#58a6ff; }
+  .waiting_for_input { background:#3a2f12; color:#d29922; }
+  .needs_attention { background:#3a1313; color:#f85149; }
+  .ended { background:#21262d; color:#7d8590; }
+  .pending { border-color: #d29922; }
+  .tool { color:#f0a020; font-weight:600; }
+  pre { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:8px; overflow:auto; margin:8px 0; font-size:12px; }
+  button { font: inherit; border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer; color: #fff; }
+  .allow { background:#238636; } .allow:hover { background:#2ea043; }
+  .deny  { background:#da3633; } .deny:hover  { background:#f85149; }
+  .buttons { display:flex; gap:8px; margin-top:8px; }
+  .empty { color:#7d8590; font-style: italic; }
+  .msg { color:#adbac7; margin: 4px 0; }
+  .ts { color:#7d8590; font-size:11px; }
+</style>
+</head>
+<body>
+  <h1>ccpilot <span id="status" class="down">connecting…</span></h1>
+  <p class="sub">Throwaway debug console. The real client will be a SwiftUI menu-bar app.</p>
+
+  <h2>Pending permission requests</h2>
+  <div id="pending"><p class="empty">none</p></div>
+
+  <h2>Sessions</h2>
+  <div id="sessions"><p class="empty">none</p></div>
+
+<script>
+const sessions = new Map();   // session_id -> session
+const pending  = new Map();   // request_id -> request
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => (
+  {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (ts) => ts ? new Date(ts).toLocaleTimeString() : "";
+
+function render() {
+  // Pending
+  const p = $("pending");
+  if (pending.size === 0) {
+    p.innerHTML = '<p class="empty">none</p>';
+  } else {
+    p.innerHTML = "";
+    for (const r of pending.values()) {
+      const el = document.createElement("div");
+      el.className = "card pending";
+      el.innerHTML = `
+        <div class="row">
+          <div><span class="proj">${esc(r.project)}</span> · <span class="tool">${esc(r.tool_name)}</span></div>
+          <span class="ts">${fmt(r.created_at)}</span>
+        </div>
+        ${r.message ? `<div class="msg">${esc(r.message)}</div>` : ""}
+        <pre>${esc(JSON.stringify(r.tool_input, null, 2))}</pre>
+        <div class="buttons">
+          <button class="allow" onclick="decide('${esc(r.request_id)}','allow')">Allow</button>
+          <button class="deny"  onclick="decide('${esc(r.request_id)}','deny')">Deny</button>
+        </div>`;
+      p.appendChild(el);
+    }
+  }
+
+  // Sessions
+  const s = $("sessions");
+  if (sessions.size === 0) {
+    s.innerHTML = '<p class="empty">none</p>';
+  } else {
+    s.innerHTML = "";
+    for (const sess of sessions.values()) {
+      const el = document.createElement("div");
+      el.className = "card";
+      el.innerHTML = `
+        <div class="row">
+          <div>
+            <div class="proj">${esc(sess.project)}</div>
+            <div class="cwd">${esc(sess.cwd)}</div>
+          </div>
+          <span class="badge ${esc(sess.state)}">${esc(sess.state)}</span>
+        </div>
+        <div class="ts">${esc(sess.session_id)} · ${fmt(sess.last_event_at)}</div>`;
+      s.appendChild(el);
+    }
+  }
+}
+
+async function decide(id, behavior) {
+  try {
+    const res = await fetch(`/api/decisions/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ behavior }),
+    });
+    if (!res.ok) {
+      // Already resolved / timed out — drop it locally.
+      pending.delete(id);
+      render();
+    }
+  } catch (e) {
+    console.error("decision failed", e);
+  }
+}
+
+function applyEvent(ev) {
+  switch (ev.type) {
+    case "snapshot":
+      sessions.clear(); pending.clear();
+      (ev.sessions || []).forEach(x => sessions.set(x.session_id, x));
+      (ev.pending  || []).forEach(x => pending.set(x.request_id, x));
+      break;
+    case "session_updated":
+      sessions.set(ev.session.session_id, ev.session);
+      break;
+    case "session_ended":
+      sessions.delete(ev.session_id);
+      break;
+    case "permission_requested":
+      pending.set(ev.request.request_id, ev.request);
+      break;
+    case "permission_resolved":
+      pending.delete(ev.request_id);
+      break;
+  }
+  render();
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => { $("status").className = "up"; $("status").textContent = "connected"; };
+  ws.onclose = () => {
+    $("status").className = "down"; $("status").textContent = "disconnected — retrying";
+    setTimeout(connect, 1500);
+  };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (m) => {
+    try { applyEvent(JSON.parse(m.data)); }
+    catch (e) { console.error("bad event", e, m.data); }
+  };
+}
+
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+//! Command-line configuration.
+
+use clap::Parser;
+use std::time::Duration;
+
+/// ccpilot — monitor local Claude Code sessions and answer permission prompts
+/// from an external UI.
+#[derive(Debug, Clone, Parser)]
+#[command(name = "ccpilot", version, about)]
+pub struct Config {
+    /// TCP port to listen on. The daemon always binds to 127.0.0.1 only.
+    #[arg(long, default_value_t = 4517)]
+    pub port: u16,
+
+    /// How long (seconds) to hold a permission-request hook open waiting for a
+    /// UI decision before falling back to the terminal prompt.
+    #[arg(long, default_value_t = 50)]
+    pub decision_timeout: u64,
+
+    /// Drop sessions that have had no hook events for this many hours.
+    #[arg(long, default_value_t = 24)]
+    pub stale_after_hours: u64,
+}
+
+impl Config {
+    pub fn decision_timeout(&self) -> Duration {
+        Duration::from_secs(self.decision_timeout)
+    }
+
+    pub fn stale_after(&self) -> chrono::Duration {
+        chrono::Duration::hours(self.stale_after_hours as i64)
+    }
+}

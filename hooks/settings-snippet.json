@@ -1,0 +1,73 @@
+{
+  "//": "ccpilot hooks. Merge the `hooks` block below into ~/.claude/settings.json.",
+  "//port": "URLs assume the daemon default (127.0.0.1:4517). Adjust if you pass --port.",
+  "//timeouts": "timeout is in SECONDS. PermissionRequest (55s) is kept just above the daemon's --decision-timeout (default 50s) so the daemon always decides first and the hook never times out underneath it.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/session-start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/session-end",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/user-prompt-submit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/notification",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4517/hooks/permission-request",
+            "timeout": 55
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,226 @@
+# ccpilot
+
+A small Rust daemon that monitors your local **Claude Code** sessions and lets an
+external UI (a SwiftUI menu-bar app, later) watch session state and **answer
+permission prompts remotely**.
+
+Claude Code is wired to `ccpilot` through [HTTP hooks](https://code.claude.com/docs/en/hooks):
+lifecycle events are POSTed to the daemon, and — critically — the
+`PermissionRequest` hook is **held open** by the daemon until a UI client decides
+`allow`/`deny`, or a deadline elapses and the prompt falls back to the terminal.
+
+- Binds strictly to `127.0.0.1` (default port `4517`).
+- All state is in-memory (no database).
+- Clean, stable HTTP + WebSocket contract for the future SwiftUI client.
+
+---
+
+## Build & run
+
+```bash
+cargo build --release
+./target/release/ccpilot                 # 127.0.0.1:4517, 50s decision timeout
+./target/release/ccpilot --port 4600 --decision-timeout 40
+```
+
+Flags:
+
+| Flag                  | Default | Meaning                                                        |
+| --------------------- | ------- | -------------------------------------------------------------- |
+| `--port`              | `4517`  | TCP port (always bound to `127.0.0.1` only)                    |
+| `--decision-timeout`  | `50`    | Seconds to hold a permission hook open awaiting a UI decision  |
+| `--stale-after-hours` | `24`    | Drop sessions with no events for this long                     |
+
+Logs are pretty, human-readable `tracing` output at `info`. Override verbosity with
+`RUST_LOG`, e.g. `RUST_LOG=ccpilot=debug ./target/release/ccpilot`.
+
+Open <http://127.0.0.1:4517/> for a throwaway debug console (plain HTML/JS) that
+lists sessions and lets you Allow/Deny pending prompts. **This is disposable — the
+real UI ships later as SwiftUI.**
+
+---
+
+## Wire up Claude Code
+
+Merge the `hooks` block from [`hooks/settings-snippet.json`](hooks/settings-snippet.json)
+into `~/.claude/settings.json`.
+
+If you already have a `hooks` section, merge key-by-key (each event is an array —
+append your entry). If not, you can copy the whole block. The snippet's top-level
+`//*` keys are comments and can be dropped.
+
+The snippet registers six HTTP hooks:
+
+| Claude Code event  | Endpoint                       | Hook timeout |
+| ------------------ | ------------------------------ | ------------ |
+| `SessionStart`     | `/hooks/session-start`         | 5s           |
+| `SessionEnd`       | `/hooks/session-end`           | 5s           |
+| `Stop`             | `/hooks/stop`                  | 5s           |
+| `UserPromptSubmit` | `/hooks/user-prompt-submit`    | 5s           |
+| `Notification`     | `/hooks/notification`          | 5s           |
+| `PermissionRequest`| `/hooks/permission-request`    | 55s          |
+
+> The `PermissionRequest` hook timeout (55s) is deliberately just **above** the
+> daemon's `--decision-timeout` (50s) so the daemon always resolves first and the
+> hook never times out underneath it. If you change `--decision-timeout`, keep the
+> hook timeout a few seconds higher.
+
+If the daemon isn't running (or is slow), Claude Code treats the hook as a
+non-blocking error and continues normally — so leaving these hooks configured is
+safe even when `ccpilot` is off.
+
+---
+
+## How permission decisions flow
+
+```
+Claude Code ──POST /hooks/permission-request──▶ ccpilot
+                                                  │  create PendingRequest {request_id, …}
+                                                  │  broadcast "permission_requested" over /ws
+                                                  │  HOLD the HTTP response (tokio oneshot)
+   UI (SwiftUI / debug page) ◀──────────────────┘
+        │
+        └─POST /api/decisions/{request_id} {"behavior":"allow"|"deny"}
+                                                  │  resolve oneshot
+Claude Code ◀──200 hookSpecificOutput────────────┘
+```
+
+The hook response bodies:
+
+```jsonc
+// allow / deny
+{ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
+                          "decision": { "behavior": "allow" } } }
+
+// fall back to the terminal ("ask")
+{}
+```
+
+**On "ask" / falling back:** the Claude Code `PermissionRequest` schema only
+accepts `allow` or `deny`. To let the prompt fall back to the normal terminal
+question, the daemon returns an empty `{}` (no decision). This happens when:
+
+- no UI (WebSocket) client is connected → returns `{}` **immediately** so terminal
+  prompts aren't stalled while your menu-bar app is closed;
+- no decision arrives before `--decision-timeout`;
+- the daemon receives `SIGINT` while a request is open.
+
+The daemon **never** leaves a hook hanging past the deadline.
+
+---
+
+## HTTP / WebSocket API contract
+
+Stable surface for the SwiftUI client.
+
+### Hook ingestion (called by Claude Code)
+
+| Method + path                    | Behavior                                                     |
+| -------------------------------- | ----------------------------------------------------------- |
+| `POST /hooks/session-start`      | Register/refresh session; state → `active`. `200 {}`        |
+| `POST /hooks/session-end`        | Mark ended, broadcast, remove. `200 {}`                     |
+| `POST /hooks/stop`               | State → `waiting_for_input`. `200 {}`                       |
+| `POST /hooks/user-prompt-submit` | State → `working`. `200 {}`                                 |
+| `POST /hooks/notification`       | `permission_prompt`/`idle_prompt` → `needs_attention`. `200 {}` |
+| `POST /hooks/permission-request` | Hold until decision/timeout; return decision or `{}`        |
+
+### UI-facing API
+
+| Method + path                       | Behavior                                                |
+| ----------------------------------- | ------------------------------------------------------- |
+| `GET  /api/sessions`                | `[{session_id, project, cwd, state, last_event_at, pending_request?}]` |
+| `GET  /api/pending`                 | `[{request_id, session_id, project, tool_name, tool_input, message?, created_at}]` |
+| `POST /api/decisions/{request_id}`  | Body `{"behavior":"allow"\|"deny"}`; `200` or `404` if unknown/resolved |
+| `GET  /ws`                          | WebSocket: snapshot then incremental events             |
+| `GET  /`                            | Static debug page                                       |
+
+### WebSocket messages
+
+On connect the client receives one `snapshot`, then a live stream. All messages
+are a single tagged enum (`{"type": …}`) so the Swift side can mirror it directly:
+
+```jsonc
+{ "type": "snapshot", "sessions": [ … ], "pending": [ … ] }
+{ "type": "session_updated", "session": { … } }
+{ "type": "session_ended", "session_id": "…" }
+{ "type": "permission_requested", "request": { … } }
+{ "type": "permission_resolved", "request_id": "…", "session_id": "…",
+  "resolution": "allow" | "deny" | "ask" }
+```
+
+`session.state` is one of: `active`, `working`, `waiting_for_input`,
+`needs_attention`, `ended`.
+
+---
+
+## Test without Claude Code
+
+With the daemon running:
+
+```bash
+./scripts/simulate.sh allow      # fake a full session + permission, then allow it
+./scripts/simulate.sh deny       # …and deny
+```
+
+The script fakes the session lifecycle, opens a throwaway WebSocket connection
+(so the daemon holds the permission request rather than falling straight back to
+`ask`), resolves the request via `POST /api/decisions/{id}`, and prints the exact
+hook body Claude Code would have received.
+
+You can also drive it by hand — open <http://127.0.0.1:4517/> in a browser (that
+tab is a UI client), then in another terminal:
+
+```bash
+curl -sX POST localhost:4517/hooks/session-start \
+  -d '{"session_id":"s1","cwd":"/Users/me/proj","hook_event_name":"SessionStart"}'
+
+curl -sX POST localhost:4517/hooks/permission-request \
+  -d '{"session_id":"s1","cwd":"/Users/me/proj","tool_name":"Bash",
+       "tool_input":{"command":"rm -rf build"},"message":"allow?"}'
+# ^ blocks; click Allow/Deny in the browser to release it
+```
+
+---
+
+## Test with a real Claude Code session
+
+1. `cargo build --release && ./target/release/ccpilot`
+2. Merge `hooks/settings-snippet.json` into `~/.claude/settings.json`.
+3. Open <http://127.0.0.1:4517/> (this connects a UI client so prompts are held).
+4. Start Claude Code in any project and give it a task that needs a permission
+   (e.g. running a shell command). You'll see the session appear, flip through
+   `working` → `needs_attention`, and the permission request pop up in the debug
+   page. Click **Allow** or **Deny** — Claude Code proceeds accordingly.
+5. If you *don't* answer within `--decision-timeout` (or close the debug page so no
+   UI is connected), the prompt falls back to Claude Code's normal terminal
+   question — nothing is lost.
+
+Press `Ctrl-C` to stop the daemon; any open prompts are released as `ask`.
+
+---
+
+## Project layout
+
+```
+src/
+  main.rs      router, static page, GC loop, graceful shutdown
+  config.rs    CLI flags (clap)
+  models.rs    wire types: Session, PendingRequest, ServerEvent enum, hook payload
+  state.rs     in-memory state + broadcast + pending oneshot bookkeeping
+  hooks.rs     /hooks/* handlers (incl. the held permission-request)
+  api.rs       /api/* handlers
+  ws.rs        /ws WebSocket (snapshot + event stream)
+static/index.html   throwaway debug UI
+hooks/settings-snippet.json   ready-to-merge Claude Code hooks
+scripts/simulate.sh           end-to-end curl driver
+```
+
+## Notes for the SwiftUI client
+
+- Treat the WebSocket as source of truth; use `GET /api/sessions` + `GET /api/pending`
+  to (re-)hydrate on connect or after a `lagged`/reconnect.
+- WebSocket events are idempotent — applying a `snapshot` then a duplicate
+  `session_updated` is safe. Reconnect with backoff.
+- Submit decisions over REST (`POST /api/decisions/{id}`); a `404` means the request
+  already resolved or timed out — just drop it from the UI.
+- `last_event_at` / `created_at` are RFC 3339 timestamps (parse with `ISO8601DateFormatter`).
