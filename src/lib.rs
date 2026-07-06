@@ -64,11 +64,28 @@ async fn auth_guard(State(auth): State<AuthToken>, req: Request, next: Next) -> 
     }
 
     let provided = bearer_header(&req).or_else(|| query_token(&req));
-    if provided.as_deref() == Some(expected) {
+    let ok = provided
+        .as_deref()
+        .map(|p| constant_time_eq(p.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false);
+    if ok {
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, "unauthorized: missing or invalid token\n").into_response()
     }
+}
+
+/// Length-then-XOR comparison that doesn't short-circuit on the first differing
+/// byte, so a matching prefix can't be inferred from response timing.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Extract a bearer token from the `Authorization` header.

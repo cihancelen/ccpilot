@@ -51,8 +51,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     }
                 }
                 Err(RecvError::Lagged(n)) => {
-                    // Client fell behind; it can re-sync via GET /api/* snapshots.
-                    warn!(skipped = n, "ws client lagged");
+                    // Client fell behind and dropped events. Push a fresh
+                    // snapshot so it re-syncs instead of silently diverging.
+                    warn!(skipped = n, "ws client lagged; resyncing with snapshot");
+                    let snapshot = ServerEvent::Snapshot {
+                        sessions: state.sessions_snapshot(),
+                        pending: state.pending_snapshot(),
+                    };
+                    if send_event(&mut sender, &snapshot).await.is_err() {
+                        break;
+                    }
                 }
                 Err(RecvError::Closed) => break,
             },

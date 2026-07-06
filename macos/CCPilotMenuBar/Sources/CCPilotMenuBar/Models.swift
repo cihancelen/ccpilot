@@ -140,7 +140,8 @@ enum JSONValue: Decodable {
            let data = try? JSONSerialization.data(
                withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
            let s = String(data: data, encoding: .utf8) {
-            return s
+            // JSONSerialization escapes forward slashes ("\/"); undo for display.
+            return s.replacingOccurrences(of: "\\/", with: "/")
         }
         switch self {
         case .string(let s): return s

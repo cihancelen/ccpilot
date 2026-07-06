@@ -51,7 +51,7 @@ struct MenuContentView: View {
                 .frame(width: 8, height: 8)
             Text("ccpilot").font(.headline)
             Spacer()
-            Text(store.connected ? "connected" : "offline")
+            Text(store.connected ? "connected" : "reconnecting…")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

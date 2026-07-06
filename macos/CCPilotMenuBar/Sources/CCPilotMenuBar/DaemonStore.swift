@@ -72,8 +72,9 @@ final class DaemonStore: ObservableObject {
         let t = session.webSocketTask(with: url)
         task = t
         t.resume()
-        connected = true
         lastError = nil
+        // `connected` flips true only once the first frame actually arrives
+        // (see `handle`), so a down daemon doesn't briefly show "connected".
 
         Task { await self.receiveLoop(t) }
     }
