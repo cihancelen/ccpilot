@@ -25,12 +25,23 @@ cargo build --release
 
 Flags:
 
-| Flag                  | Default | Meaning                                                        |
-| --------------------- | ------- | -------------------------------------------------------------- |
-| `--port`              | `4517`  | TCP port (always bound to `127.0.0.1` only)                    |
-| `--decision-timeout`  | `50`    | Seconds to hold a permission hook open awaiting a UI decision  |
-| `--stale-after-hours` | `24`    | Drop sessions with no events for this long                     |
-| `--token`             | *(none)*| Require this bearer token on every route except `GET /` (also read from `CCPILOT_TOKEN`) |
+| Flag                  | Default | Env var                      | Meaning                                                        |
+| --------------------- | ------- | ---------------------------- | -------------------------------------------------------------- |
+| `--port`              | `4517`  | `CCPILOT_PORT`               | TCP port (always bound to `127.0.0.1` only)                    |
+| `--decision-timeout`  | `50`    | `CCPILOT_DECISION_TIMEOUT`   | Seconds to hold a permission hook open awaiting a UI decision  |
+| `--stale-after-hours` | `24`    | `CCPILOT_STALE_AFTER_HOURS`  | Drop sessions with no events for this long                     |
+| `--token`             | *(none)*| `CCPILOT_TOKEN`              | Require this bearer token on every route except `GET /`        |
+
+Every option is configurable by flag **or** environment variable (the flag wins),
+which makes it easy to run under `launchd`/a service file, e.g.:
+
+```bash
+CCPILOT_DECISION_TIMEOUT=20 CCPILOT_PORT=4517 ./target/release/ccpilot
+```
+
+`--decision-timeout` is the knob for how disruptive an unanswered prompt is:
+lower falls back to the terminal sooner; higher gives you more time to answer
+from the menu-bar app.
 
 Logs are pretty, human-readable `tracing` output at `info`. Override verbosity with
 `RUST_LOG`, e.g. `RUST_LOG=ccpilot=debug ./target/release/ccpilot`.

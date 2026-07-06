@@ -82,6 +82,14 @@ Sources/CCPilotMenuBar/
   Views.swift         MenuContentView, PendingCard, SessionRow, SettingsView
   Notifications.swift UserNotifications banner on new prompts (bundle-guarded)
 build-app.sh          package the executable into CCPilotMenuBar.app
+make-icon.swift       regenerate AppIcon.icns (indigo shield + checkmark)
+AppIcon.icns          app icon bundled by build-app.sh
+```
+
+To regenerate the icon after editing `make-icon.swift`:
+
+```bash
+swift make-icon.swift && iconutil -c icns AppIcon.iconset -o AppIcon.icns
 ```
 
 ## Notes

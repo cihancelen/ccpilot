@@ -9,16 +9,18 @@ use std::time::Duration;
 #[command(name = "ccpilot", version, about)]
 pub struct Config {
     /// TCP port to listen on. The daemon always binds to 127.0.0.1 only.
-    #[arg(long, default_value_t = 4517)]
+    #[arg(long, env = "CCPILOT_PORT", default_value_t = 4517)]
     pub port: u16,
 
     /// How long (seconds) to hold a permission-request hook open waiting for a
-    /// UI decision before falling back to the terminal prompt.
-    #[arg(long, default_value_t = 50)]
+    /// UI decision before falling back to the terminal prompt. Tune this to
+    /// taste: lower = a stray prompt falls back to the terminal sooner; higher =
+    /// more time to answer from the UI.
+    #[arg(long, env = "CCPILOT_DECISION_TIMEOUT", default_value_t = 50)]
     pub decision_timeout: u64,
 
     /// Drop sessions that have had no hook events for this many hours.
-    #[arg(long, default_value_t = 24)]
+    #[arg(long, env = "CCPILOT_STALE_AFTER_HOURS", default_value_t = 24)]
     pub stale_after_hours: u64,
 
     /// Optional shared secret. When set, every request except the debug page

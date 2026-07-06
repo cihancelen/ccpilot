@@ -26,7 +26,11 @@ struct CCPilotApp: App {
 /// connection at launch so the menu-bar icon reflects state before first click.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        // Menu-bar-only by default. Set CCPILOT_SHOW_DOCK=1 to also show a Dock
+        // icon — handy for confirming the app is running on notched Macs where a
+        // crowded menu bar can hide the status item behind the notch.
+        let showDock = ProcessInfo.processInfo.environment["CCPILOT_SHOW_DOCK"] == "1"
+        NSApp.setActivationPolicy(showDock ? .regular : .accessory)
         NotificationManager.shared.requestAuthorization()
         DaemonStore.shared.start()
     }
