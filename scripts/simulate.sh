@@ -136,6 +136,20 @@ echo "==> hook response body returned to Claude Code:"
 cat "$RESP_FILE"; echo
 rm -f "$RESP_FILE"
 
+# ---------------------------------------------------------------------------
+# 6. Stop: Claude finished responding and is waiting for the next input.
+# ---------------------------------------------------------------------------
+echo "==> stop (-> waiting_for_input)"
+post /hooks/stop "$(cat <<JSON
+{"session_id":"${SESSION_ID}","cwd":"${CWD}","hook_event_name":"Stop","stop_hook_active":false}
+JSON
+)"; echo
+echo "==> session state now:"
+curl -sS "${BASE}/api/sessions" \
+  | python3 -c 'import sys,json
+for s in json.load(sys.stdin):
+    print("     " + s["session_id"] + " -> " + s["state"])'
+
 echo "==> session-end"
 post /hooks/session-end "$(cat <<JSON
 {"session_id":"${SESSION_ID}","hook_event_name":"SessionEnd"}

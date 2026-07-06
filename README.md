@@ -197,6 +197,24 @@ curl -sX POST localhost:4517/hooks/permission-request \
 
 Press `Ctrl-C` to stop the daemon; any open prompts are released as `ask`.
 
+### Automated live check
+
+To verify the hook wiring against a **real** headless Claude Code session
+without touching your global settings:
+
+```bash
+./scripts/live-test.sh          # or: ./scripts/live-test.sh <port>
+```
+
+It spins up the daemon, creates a throwaway project with *project-local* hooks
+(`.claude/settings.json`), runs a benign `claude -p` session in it, and prints
+the observed lifecycle plus the resulting `waiting_for_input` session state.
+
+> **Headless note:** in `claude -p` (print) mode, `SessionStart` is **not**
+> emitted — the daemon creates the session from whichever hook arrives first
+> (`UserPromptSubmit`), so nothing is lost. Interactive sessions do fire
+> `SessionStart` normally.
+
 ---
 
 ## Project layout
@@ -212,7 +230,8 @@ src/
   ws.rs        /ws WebSocket (snapshot + event stream)
 static/index.html   throwaway debug UI
 hooks/settings-snippet.json   ready-to-merge Claude Code hooks
-scripts/simulate.sh           end-to-end curl driver
+scripts/simulate.sh           end-to-end curl driver (fake session + permission)
+scripts/live-test.sh          real headless `claude` session against the daemon
 ```
 
 ## Notes for the SwiftUI client
