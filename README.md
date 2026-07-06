@@ -1,8 +1,8 @@
 # ccpilot
 
 A small Rust daemon that monitors your local **Claude Code** sessions and lets an
-external UI (a SwiftUI menu-bar app, later) watch session state and **answer
-permission prompts remotely**.
+external UI watch session state and **answer permission prompts remotely**. The
+companion menu-bar client lives in [`macos/CCPilotMenuBar`](macos/CCPilotMenuBar).
 
 Claude Code is wired to `ccpilot` through [HTTP hooks](https://code.claude.com/docs/en/hooks):
 lifecycle events are POSTed to the daemon, and — critically — the
@@ -11,7 +11,7 @@ lifecycle events are POSTed to the daemon, and — critically — the
 
 - Binds strictly to `127.0.0.1` (default port `4517`).
 - All state is in-memory (no database).
-- Clean, stable HTTP + WebSocket contract for the future SwiftUI client.
+- Clean, stable HTTP + WebSocket contract, consumed by the SwiftUI client.
 
 ---
 
@@ -284,6 +284,7 @@ static/index.html   throwaway debug UI
 hooks/settings-snippet.json   ready-to-merge Claude Code hooks
 scripts/simulate.sh           end-to-end curl driver (fake session + permission)
 scripts/live-test.sh          real headless `claude` session against the daemon
+macos/CCPilotMenuBar/         SwiftUI menu-bar client (Swift Package)
 ```
 
 ### Tests
@@ -300,6 +301,9 @@ cover the session lifecycle, the held permission-request flow
 no network or Claude Code required.
 
 ## Notes for the SwiftUI client
+
+The client is implemented in [`macos/CCPilotMenuBar`](macos/CCPilotMenuBar); these
+are the contract rules it follows.
 
 - Treat the WebSocket as source of truth; use `GET /api/sessions` + `GET /api/pending`
   to (re-)hydrate on connect or after a `lagged`/reconnect.

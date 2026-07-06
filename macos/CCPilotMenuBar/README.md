@@ -1,0 +1,71 @@
+# CCPilotMenuBar
+
+A macOS menu-bar client for the [ccpilot](../../README.md) daemon. It shows your
+live Claude Code sessions and lets you answer permission prompts from the menu
+bar instead of switching to the terminal.
+
+This is the real client the daemon was designed for (the daemon's `static/`
+debug page was only a stand-in). It's a dependency-free SwiftUI Swift Package —
+the WebSocket uses `URLSessionWebSocketTask`, no third-party libraries.
+
+## Requirements
+
+- macOS 13+ (uses `MenuBarExtra`)
+- Swift 5.10+ toolchain / Xcode 15+
+
+## Run
+
+Start the daemon first (from the repo root):
+
+```bash
+cargo run --release            # ccpilot on 127.0.0.1:4517
+```
+
+Then run the client:
+
+```bash
+cd macos/CCPilotMenuBar
+swift run                      # launches the menu-bar app
+# or open Package.swift in Xcode and Run
+```
+
+A shield icon appears in the menu bar. Click it to open the popover:
+
+- **Pending permissions** — each shows the project, tool, message, and the raw
+  `tool_input`, with **Allow** / **Deny** buttons (posted to
+  `POST /api/decisions/{id}`).
+- **Sessions** — every monitored session with a colored state badge
+  (`active`, `working`, `waiting_for_input`, `needs_attention`, `ended`).
+- The icon turns into a filled/badged shield whenever a prompt is waiting.
+- **Settings** (gear) — host, port, and optional bearer token; **Apply &
+  reconnect** persists them (`UserDefaults`) and reconnects.
+
+The app connects over WebSocket (`/ws`), applies the initial `snapshot`, then
+live `session_*` / `permission_*` events, and auto-reconnects with a short
+backoff if the daemon restarts.
+
+## Authentication
+
+If the daemon runs with `--token`/`CCPILOT_TOKEN`, put the same value in the
+Settings **Token** field. It's sent as `Authorization: Bearer <token>` for REST
+and as `?token=<token>` on the WebSocket URL.
+
+## Layout
+
+```
+Sources/CCPilotMenuBar/
+  CCPilotApp.swift    @main App + MenuBarExtra; AppDelegate sets accessory policy
+  DaemonStore.swift   WebSocket client + REST decisions; @MainActor ObservableObject
+  Models.swift        Codable mirrors of the daemon wire types + ServerEvent enum
+  Views.swift         MenuContentView, PendingCard, SessionRow, SettingsView
+```
+
+## Notes
+
+- Runs as an "accessory" app (no Dock icon), menu-bar only.
+- The models are a 1:1 mirror of the Rust `ServerEvent` enum and decode the
+  daemon's real output (verified against live JSON, including nested
+  `tool_input`).
+- Not yet included (candidates for v2): native `UserNotifications` banners on new
+  prompts, multi-daemon support, and a packaged `.app` bundle with a signed
+  Info.plist (`LSUIElement`).
