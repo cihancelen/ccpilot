@@ -8,16 +8,24 @@
 use axum::{body::Bytes, extract::State, response::IntoResponse, Json};
 use chrono::Utc;
 use serde_json::{json, Value};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::models::{project_from_cwd, Behavior, HookPayload, PendingRequest, SessionState};
+use crate::models::{
+    notification_needs_attention, project_from_cwd, Behavior, HookPayload, PendingRequest,
+    SessionState,
+};
 use crate::state::AppState;
 
 /// Parse a hook body leniently: we accept any JSON object regardless of
 /// `Content-Type`, and tolerate unknown/missing fields. On hard parse failure
 /// we log and return an empty payload so the caller can still answer 200.
 fn parse(body: &Bytes) -> HookPayload {
+    // Full raw payload at debug level — invaluable for confirming the exact
+    // fields Claude Code sends (run with RUST_LOG=ccpilot=debug).
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        debug!(body = %String::from_utf8_lossy(body), "raw hook body");
+    }
     match serde_json::from_slice::<HookPayload>(body) {
         Ok(p) => p,
         Err(e) => {
@@ -93,16 +101,13 @@ pub async fn notification(State(state): State<AppState>, body: Bytes) -> impl In
     let kind = p.notification_type.as_deref().unwrap_or("");
     info!(session_id = %sid, notification_type = %kind, message = ?p.message, "notification");
 
-    match kind {
-        "permission_prompt" | "idle_prompt" => {
-            state.upsert_session(sid, p.cwd.as_deref(), SessionState::NeedsAttention);
-        }
-        _ => {
-            // Other notification types (auth_success, elicitation_*) are just
-            // logged; refresh last_event_at without changing state or
-            // broadcasting noise.
-            state.bump_last_event(sid);
-        }
+    if notification_needs_attention(p.notification_type.as_deref(), p.message.as_deref()) {
+        // Permission dialog or idle "waiting for input" prompt.
+        state.upsert_session(sid, p.cwd.as_deref(), SessionState::NeedsAttention);
+    } else {
+        // Uninteresting notifications (auth_success, elicitation_*, build info)
+        // are logged only; refresh last_event_at without broadcasting noise.
+        state.bump_last_event(sid);
     }
     ack()
 }

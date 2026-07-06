@@ -210,10 +210,19 @@ It spins up the daemon, creates a throwaway project with *project-local* hooks
 (`.claude/settings.json`), runs a benign `claude -p` session in it, and prints
 the observed lifecycle plus the resulting `waiting_for_input` session state.
 
-> **Headless note:** in `claude -p` (print) mode, `SessionStart` is **not**
-> emitted — the daemon creates the session from whichever hook arrives first
-> (`UserPromptSubmit`), so nothing is lost. Interactive sessions do fire
-> `SessionStart` normally.
+> **Headless caveats (verified against `claude` 2.1.201):** in `claude -p`
+> (print) mode,
+> - `SessionStart` is **not** emitted — the daemon creates the session from
+>   whichever hook arrives first (`UserPromptSubmit`), so nothing is lost;
+> - `Notification` and `PermissionRequest` **do not fire at all** — they are tied
+>   to the interactive TUI's permission dialog, so a headless run auto-resolves
+>   tool permissions internally without ever calling those hooks.
+>
+> The daemon tolerates this: the hook payload parser is lenient (unknown fields
+> such as `prompt`, `effort`, `background_tasks`, `last_assistant_message`,
+> `reason` are ignored), and the `Notification`/`PermissionRequest` paths are
+> covered by `scripts/simulate.sh` and unit tests against the doc-verified
+> schema. To exercise them for real, drive an **interactive** session.
 
 ---
 

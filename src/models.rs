@@ -163,3 +163,76 @@ pub fn project_from_cwd(cwd: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string())
 }
+
+/// Whether a `Notification` event means the session needs a human — i.e. a
+/// permission dialog or an idle "waiting for your input" prompt.
+///
+/// The authoritative signal is `notification_type` (Claude Code sends
+/// `permission_prompt`, `idle_prompt`, `auth_success`, `elicitation_*`, …). When
+/// it is present we trust it exactly. When it is absent (older builds, or a
+/// payload variant that omits it) we fall back to a conservative scan of the
+/// human `message` text so we still surface genuine attention prompts.
+pub fn notification_needs_attention(
+    notification_type: Option<&str>,
+    message: Option<&str>,
+) -> bool {
+    match notification_type {
+        Some("permission_prompt") | Some("idle_prompt") => return true,
+        // A typed-but-uninteresting notification (auth_success, elicitation_*,
+        // etc.) is authoritative: do not second-guess it via the message.
+        Some(_) => return false,
+        None => {}
+    }
+
+    let m = message.unwrap_or("").to_ascii_lowercase();
+    m.contains("permission")
+        || m.contains("waiting for your input")
+        || m.contains("needs your input")
+        || m.contains("idle")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_name_from_cwd() {
+        assert_eq!(project_from_cwd("/Users/me/Projects/demo"), "demo");
+        assert_eq!(project_from_cwd("/Users/me/Projects/demo/"), "demo");
+        assert_eq!(project_from_cwd("/"), "unknown");
+        assert_eq!(project_from_cwd(""), "unknown");
+        assert_eq!(project_from_cwd("solo"), "solo");
+    }
+
+    #[test]
+    fn typed_notification_is_authoritative() {
+        // Attention types.
+        assert!(notification_needs_attention(Some("permission_prompt"), None));
+        assert!(notification_needs_attention(Some("idle_prompt"), None));
+        // Non-attention types are trusted even if the message mentions permission.
+        assert!(!notification_needs_attention(Some("auth_success"), Some("permission granted")));
+        assert!(!notification_needs_attention(Some("elicitation_dialog"), None));
+        assert!(!notification_needs_attention(Some("something_new"), None));
+    }
+
+    #[test]
+    fn untyped_notification_infers_from_message() {
+        assert!(notification_needs_attention(None, Some("Claude needs your permission to run Bash")));
+        assert!(notification_needs_attention(None, Some("Claude is waiting for your input")));
+        assert!(notification_needs_attention(None, Some("Session has been idle")));
+        assert!(!notification_needs_attention(None, Some("Build finished successfully")));
+        assert!(!notification_needs_attention(None, None));
+    }
+
+    #[test]
+    fn server_event_serializes_with_type_tag() {
+        let ev = ServerEvent::PermissionResolved {
+            request_id: "r1".into(),
+            session_id: "s1".into(),
+            resolution: Resolution::Ask,
+        };
+        let v: Value = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["type"], "permission_resolved");
+        assert_eq!(v["resolution"], "ask");
+    }
+}
