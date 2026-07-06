@@ -3,27 +3,16 @@
 //!
 //! Binds strictly to 127.0.0.1. All state is in-memory. See README.md.
 
-mod api;
-mod config;
-mod hooks;
-mod models;
-mod state;
-mod ws;
-
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use axum::{
-    response::Html,
-    routing::{get, post},
-    Router,
-};
 use clap::Parser;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::Config;
-use crate::state::{new_state, AppState};
+use ccpilot::build_router;
+use ccpilot::config::Config;
+use ccpilot::state::{new_state, AppState};
 
 /// How often the stale-session garbage collector runs.
 const GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -38,21 +27,7 @@ async fn main() {
     // Background GC for stale sessions.
     tokio::spawn(gc_loop(state.clone(), cfg.clone()));
 
-    let app = Router::new()
-        .route("/", get(index))
-        // Hook ingestion (called by Claude Code).
-        .route("/hooks/session-start", post(hooks::session_start))
-        .route("/hooks/session-end", post(hooks::session_end))
-        .route("/hooks/stop", post(hooks::stop))
-        .route("/hooks/user-prompt-submit", post(hooks::user_prompt_submit))
-        .route("/hooks/notification", post(hooks::notification))
-        .route("/hooks/permission-request", post(hooks::permission_request))
-        // UI-facing API.
-        .route("/api/sessions", get(api::list_sessions))
-        .route("/api/pending", get(api::list_pending))
-        .route("/api/decisions/{request_id}", post(api::submit_decision))
-        .route("/ws", get(ws::ws_handler))
-        .with_state(state.clone());
+    let app = build_router(state.clone());
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -86,11 +61,6 @@ fn init_tracing() {
         .with_env_filter(filter)
         .pretty()
         .init();
-}
-
-/// Serves the throwaway static debug page.
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
 }
 
 /// Periodically drops sessions with no events for `--stale-after-hours`.

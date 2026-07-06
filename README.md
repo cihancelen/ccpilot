@@ -230,18 +230,32 @@ the observed lifecycle plus the resulting `waiting_for_input` session state.
 
 ```
 src/
-  main.rs      router, static page, GC loop, graceful shutdown
+  main.rs      binary entrypoint: bind, GC loop, graceful shutdown
+  lib.rs       build_router(): all routes wired over shared state
   config.rs    CLI flags (clap)
   models.rs    wire types: Session, PendingRequest, ServerEvent enum, hook payload
   state.rs     in-memory state + broadcast + pending oneshot bookkeeping
   hooks.rs     /hooks/* handlers (incl. the held permission-request)
   api.rs       /api/* handlers
   ws.rs        /ws WebSocket (snapshot + event stream)
+tests/api.rs   in-process integration tests (lifecycle, hold/allow/deny/timeout, 404)
 static/index.html   throwaway debug UI
 hooks/settings-snippet.json   ready-to-merge Claude Code hooks
 scripts/simulate.sh           end-to-end curl driver (fake session + permission)
 scripts/live-test.sh          real headless `claude` session against the daemon
 ```
+
+### Tests
+
+```bash
+cargo test          # 4 unit + 7 integration tests
+cargo clippy        # lint-clean
+```
+
+Integration tests drive the real axum router in-process (`tower::oneshot`) and
+cover the session lifecycle, the held permission-request flow
+(allow / deny / timeout / no-UI fallback), decision `404`s, and the broadcast
+stream the WebSocket forwards — no network or Claude Code required.
 
 ## Notes for the SwiftUI client
 

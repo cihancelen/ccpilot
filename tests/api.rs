@@ -1,0 +1,213 @@
+//! Integration tests for the ccpilot HTTP API, driving the real axum router
+//! in-process via `tower::ServiceExt::oneshot`. Covers the session lifecycle,
+//! the held permission-request flow (allow / deny / timeout / no-UI fallback),
+//! decision 404s, and the broadcast stream the WebSocket forwards.
+
+use std::time::Duration;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    Router,
+};
+use ccpilot::build_router;
+use ccpilot::models::ServerEvent;
+use ccpilot::state::{new_state, AppState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+/// Send a request through a fresh clone of the router and return the status and
+/// parsed JSON body (`Value::Null` if the body is empty).
+async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let builder = Request::builder().method(method).uri(uri);
+    let req = match body {
+        Some(b) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, val)
+}
+
+async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    send(app, "POST", uri, Some(body)).await
+}
+
+async fn get(app: &Router, uri: &str) -> Value {
+    send(app, "GET", uri, None).await.1
+}
+
+/// Poll `GET /api/pending` until a request appears, returning its `request_id`.
+async fn wait_for_pending_id(app: &Router) -> String {
+    for _ in 0..100 {
+        let pending = get(app, "/api/pending").await;
+        if let Some(first) = pending.as_array().and_then(|a| a.first()) {
+            return first["request_id"].as_str().unwrap().to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no pending request appeared");
+}
+
+fn state(timeout: Duration) -> AppState {
+    new_state(timeout)
+}
+
+#[tokio::test]
+async fn session_lifecycle_transitions() {
+    let app = build_router(state(Duration::from_secs(50)));
+
+    // session-start -> active, project derived from cwd.
+    let (code, _) = post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/a/b/proj"})).await;
+    assert_eq!(code, StatusCode::OK);
+
+    let sessions = get(&app, "/api/sessions").await;
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(sessions[0]["session_id"], "s1");
+    assert_eq!(sessions[0]["project"], "proj");
+    assert_eq!(sessions[0]["state"], "active");
+
+    // user-prompt-submit -> working.
+    post(&app, "/hooks/user-prompt-submit", json!({"session_id":"s1"})).await;
+    assert_eq!(get(&app, "/api/sessions").await[0]["state"], "working");
+
+    // stop -> waiting_for_input.
+    post(&app, "/hooks/stop", json!({"session_id":"s1"})).await;
+    assert_eq!(get(&app, "/api/sessions").await[0]["state"], "waiting_for_input");
+
+    // session-end -> removed.
+    post(&app, "/hooks/session-end", json!({"session_id":"s1"})).await;
+    assert_eq!(get(&app, "/api/sessions").await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn decision_for_unknown_request_is_404() {
+    let app = build_router(state(Duration::from_secs(50)));
+    let (code, body) = post(&app, "/api/decisions/does-not-exist", json!({"behavior":"allow"})).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    assert_eq!(body["ok"], false);
+}
+
+#[tokio::test]
+async fn permission_request_held_then_allowed() {
+    let st = state(Duration::from_secs(5));
+    let _ui = st.subscribe(); // keep ui_client_count > 0 so the request is held
+    let app = build_router(st);
+
+    // Fire the permission request; it blocks until we decide.
+    let held = app.clone();
+    let handle = tokio::spawn(async move {
+        post(
+            &held,
+            "/hooks/permission-request",
+            json!({"session_id":"s1","cwd":"/a/proj","tool_name":"Bash",
+                   "tool_input":{"command":"ls"},"message":"allow?"}),
+        )
+        .await
+    });
+
+    let id = wait_for_pending_id(&app).await;
+
+    // The session should be flagged needs_attention while it waits.
+    let sessions = get(&app, "/api/sessions").await;
+    assert_eq!(sessions[0]["state"], "needs_attention");
+    assert_eq!(sessions[0]["pending_request"]["request_id"], id);
+
+    let (code, _) = post(&app, &format!("/api/decisions/{id}"), json!({"behavior":"allow"})).await;
+    assert_eq!(code, StatusCode::OK);
+
+    let (hook_code, hook_body) = handle.await.unwrap();
+    assert_eq!(hook_code, StatusCode::OK);
+    assert_eq!(hook_body["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+    assert_eq!(hook_body["hookSpecificOutput"]["decision"]["behavior"], "allow");
+
+    // Resolved: pending is empty and the session cleared its pending_request.
+    assert_eq!(get(&app, "/api/pending").await.as_array().unwrap().len(), 0);
+    assert!(get(&app, "/api/sessions").await[0].get("pending_request").is_none());
+}
+
+#[tokio::test]
+async fn permission_request_held_then_denied() {
+    let st = state(Duration::from_secs(5));
+    let _ui = st.subscribe();
+    let app = build_router(st);
+
+    let held = app.clone();
+    let handle = tokio::spawn(async move {
+        post(
+            &held,
+            "/hooks/permission-request",
+            json!({"session_id":"s1","cwd":"/a/proj","tool_name":"Bash","tool_input":{"command":"rm -rf /"}}),
+        )
+        .await
+    });
+
+    let id = wait_for_pending_id(&app).await;
+    post(&app, &format!("/api/decisions/{id}"), json!({"behavior":"deny"})).await;
+
+    let (_, hook_body) = handle.await.unwrap();
+    assert_eq!(hook_body["hookSpecificOutput"]["decision"]["behavior"], "deny");
+}
+
+#[tokio::test]
+async fn permission_request_times_out_to_ask() {
+    let st = state(Duration::from_millis(150));
+    let _ui = st.subscribe();
+    let app = build_router(st);
+
+    // No decision arrives; the hook must fall back to an empty "ask" body.
+    let (code, body) = post(
+        &app,
+        "/hooks/permission-request",
+        json!({"session_id":"s1","cwd":"/a/proj","tool_name":"Bash","tool_input":{"command":"ls"}}),
+    )
+    .await;
+
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body, json!({})); // empty => Claude Code prompts in the terminal
+    assert_eq!(get(&app, "/api/pending").await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn permission_request_without_ui_falls_back_immediately() {
+    // No subscriber => ui_client_count == 0.
+    let app = build_router(state(Duration::from_secs(50)));
+
+    let (code, body) = post(
+        &app,
+        "/hooks/permission-request",
+        json!({"session_id":"s1","cwd":"/a/proj","tool_name":"Bash","tool_input":{"command":"ls"}}),
+    )
+    .await;
+
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body, json!({}));
+    // Nothing was registered as pending.
+    assert_eq!(get(&app, "/api/pending").await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn hooks_broadcast_events_to_subscribers() {
+    let st = state(Duration::from_secs(50));
+    let mut rx = st.subscribe(); // stands in for a WebSocket client
+    let app = build_router(st);
+
+    post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/x/proj"})).await;
+
+    match rx.recv().await.unwrap() {
+        ServerEvent::SessionUpdated { session } => {
+            assert_eq!(session.session_id, "s1");
+            assert_eq!(session.project, "proj");
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+}

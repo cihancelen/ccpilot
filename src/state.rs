@@ -132,9 +132,13 @@ impl AppStateInner {
     /// Register a new pending permission request. Returns the receiver the hook
     /// handler awaits. If no UI client is connected, returns `None` so the hook
     /// can fall back to the terminal immediately without registering anything.
+    ///
+    /// `cwd` seeds a minimal session if the permission arrives before any
+    /// session-start hook (defensive — interactive sessions always start first).
     pub fn register_pending(
         &self,
         request: PendingRequest,
+        cwd: Option<&str>,
     ) -> Option<oneshot::Receiver<Behavior>> {
         if self.ui_client_count() == 0 {
             debug!(
@@ -149,15 +153,25 @@ impl AppStateInner {
         let session_id = request.session_id.clone();
 
         // Attach the pending request to its session and flip it to
-        // needs-attention.
-        if let Some(mut s) = self.sessions.get_mut(&session_id) {
-            s.pending_request = Some(request.clone());
-            s.state = SessionState::NeedsAttention;
-            s.last_event_at = Utc::now();
-            let session = s.clone();
-            drop(s);
-            self.broadcast(ServerEvent::SessionUpdated { session });
-        }
+        // needs-attention, creating a minimal session if none exists yet.
+        let now = Utc::now();
+        let mut s = self
+            .sessions
+            .entry(session_id.clone())
+            .or_insert_with(|| Session {
+                session_id: session_id.clone(),
+                project: request.project.clone(),
+                cwd: cwd.unwrap_or_default().to_string(),
+                state: SessionState::NeedsAttention,
+                last_event_at: now,
+                pending_request: None,
+            });
+        s.pending_request = Some(request.clone());
+        s.state = SessionState::NeedsAttention;
+        s.last_event_at = now;
+        let session = s.clone();
+        drop(s);
+        self.broadcast(ServerEvent::SessionUpdated { session });
 
         self.pending.insert(
             request_id,

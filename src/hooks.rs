@@ -148,7 +148,7 @@ pub async fn permission_request(
     );
 
     // No UI connected → don't hold the hook; fall back immediately.
-    let Some(rx) = state.register_pending(request) else {
+    let Some(rx) = state.register_pending(request, p.cwd.as_deref()) else {
         info!(request_id = %request_id, "ask (no UI connected)");
         return Json(ask_body());
     };
