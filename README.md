@@ -30,6 +30,7 @@ Flags:
 | `--port`              | `4517`  | TCP port (always bound to `127.0.0.1` only)                    |
 | `--decision-timeout`  | `50`    | Seconds to hold a permission hook open awaiting a UI decision  |
 | `--stale-after-hours` | `24`    | Drop sessions with no events for this long                     |
+| `--token`             | *(none)*| Require this bearer token on every route except `GET /` (also read from `CCPILOT_TOKEN`) |
 
 Logs are pretty, human-readable `tracing` output at `info`. Override verbosity with
 `RUST_LOG`, e.g. `RUST_LOG=ccpilot=debug ./target/release/ccpilot`.
@@ -68,6 +69,46 @@ The snippet registers six HTTP hooks:
 If the daemon isn't running (or is slow), Claude Code treats the hook as a
 non-blocking error and continues normally — so leaving these hooks configured is
 safe even when `ccpilot` is off.
+
+---
+
+## Authentication (optional)
+
+The daemon binds to `127.0.0.1` only, but any local process — including a web
+page open in your browser — can still reach `http://127.0.0.1:4517`. To stop a
+random site from reading your sessions or answering permission prompts, set a
+shared token:
+
+```bash
+CCPILOT_TOKEN=$(openssl rand -hex 16) ./target/release/ccpilot
+# or: ./target/release/ccpilot --token my-secret
+```
+
+When set, every route except the debug page (`GET /`) requires the token as
+`Authorization: Bearer <token>`. The browser WebSocket, which can't set headers,
+uses a `?token=<token>` query param instead.
+
+- **Claude Code hooks:** add the header (and allow the env var) to each hook in
+  `~/.claude/settings.json`:
+
+  ```jsonc
+  {
+    "type": "http",
+    "url": "http://127.0.0.1:4517/hooks/permission-request",
+    "timeout": 55,
+    "headers": { "Authorization": "Bearer ${CCPILOT_TOKEN}" },
+    "allowedEnvVars": ["CCPILOT_TOKEN"]
+  }
+  ```
+
+- **Debug page:** open it with the token in the URL fragment —
+  `http://127.0.0.1:4517/#my-secret` (kept in `sessionStorage`, sent as a header
+  for REST and `?token=` for the WebSocket).
+- **SwiftUI client (later):** send `Authorization: Bearer <token>` on REST and on
+  the WebSocket upgrade (native clients can set the header directly).
+
+With no token configured the daemon logs a warning and runs fully open (the
+zero-config local default).
 
 ---
 
@@ -248,14 +289,15 @@ scripts/live-test.sh          real headless `claude` session against the daemon
 ### Tests
 
 ```bash
-cargo test          # 4 unit + 7 integration tests
+cargo test          # 4 unit + 8 integration tests
 cargo clippy        # lint-clean
 ```
 
 Integration tests drive the real axum router in-process (`tower::oneshot`) and
 cover the session lifecycle, the held permission-request flow
-(allow / deny / timeout / no-UI fallback), decision `404`s, and the broadcast
-stream the WebSocket forwards — no network or Claude Code required.
+(allow / deny / timeout / no-UI fallback), decision `404`s, token authentication
+(missing/wrong/header/query), and the broadcast stream the WebSocket forwards —
+no network or Claude Code required.
 
 ## Notes for the SwiftUI client
 

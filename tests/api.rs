@@ -3,6 +3,7 @@
 //! the held permission-request flow (allow / deny / timeout / no-UI fallback),
 //! decision 404s, and the broadcast stream the WebSocket forwards.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -16,10 +17,19 @@ use ccpilot::state::{new_state, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-/// Send a request through a fresh clone of the router and return the status and
-/// parsed JSON body (`Value::Null` if the body is empty).
-async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let builder = Request::builder().method(method).uri(uri);
+/// Send a request through a fresh clone of the router, optionally with a bearer
+/// token, and return the status and parsed JSON body (`Value::Null` if empty).
+async fn send_with(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {t}"));
+    }
     let req = match body {
         Some(b) => builder
             .header("content-type", "application/json")
@@ -36,6 +46,10 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (St
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
     (status, val)
+}
+
+async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    send_with(app, method, uri, body, None).await
 }
 
 async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -64,7 +78,7 @@ fn state(timeout: Duration) -> AppState {
 
 #[tokio::test]
 async fn session_lifecycle_transitions() {
-    let app = build_router(state(Duration::from_secs(50)));
+    let app = build_router(state(Duration::from_secs(50)), None);
 
     // session-start -> active, project derived from cwd.
     let (code, _) = post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/a/b/proj"})).await;
@@ -91,7 +105,7 @@ async fn session_lifecycle_transitions() {
 
 #[tokio::test]
 async fn decision_for_unknown_request_is_404() {
-    let app = build_router(state(Duration::from_secs(50)));
+    let app = build_router(state(Duration::from_secs(50)), None);
     let (code, body) = post(&app, "/api/decisions/does-not-exist", json!({"behavior":"allow"})).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
     assert_eq!(body["ok"], false);
@@ -101,7 +115,7 @@ async fn decision_for_unknown_request_is_404() {
 async fn permission_request_held_then_allowed() {
     let st = state(Duration::from_secs(5));
     let _ui = st.subscribe(); // keep ui_client_count > 0 so the request is held
-    let app = build_router(st);
+    let app = build_router(st, None);
 
     // Fire the permission request; it blocks until we decide.
     let held = app.clone();
@@ -139,7 +153,7 @@ async fn permission_request_held_then_allowed() {
 async fn permission_request_held_then_denied() {
     let st = state(Duration::from_secs(5));
     let _ui = st.subscribe();
-    let app = build_router(st);
+    let app = build_router(st, None);
 
     let held = app.clone();
     let handle = tokio::spawn(async move {
@@ -162,7 +176,7 @@ async fn permission_request_held_then_denied() {
 async fn permission_request_times_out_to_ask() {
     let st = state(Duration::from_millis(150));
     let _ui = st.subscribe();
-    let app = build_router(st);
+    let app = build_router(st, None);
 
     // No decision arrives; the hook must fall back to an empty "ask" body.
     let (code, body) = post(
@@ -180,7 +194,7 @@ async fn permission_request_times_out_to_ask() {
 #[tokio::test]
 async fn permission_request_without_ui_falls_back_immediately() {
     // No subscriber => ui_client_count == 0.
-    let app = build_router(state(Duration::from_secs(50)));
+    let app = build_router(state(Duration::from_secs(50)), None);
 
     let (code, body) = post(
         &app,
@@ -199,7 +213,7 @@ async fn permission_request_without_ui_falls_back_immediately() {
 async fn hooks_broadcast_events_to_subscribers() {
     let st = state(Duration::from_secs(50));
     let mut rx = st.subscribe(); // stands in for a WebSocket client
-    let app = build_router(st);
+    let app = build_router(st, None);
 
     post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/x/proj"})).await;
 
@@ -210,4 +224,37 @@ async fn hooks_broadcast_events_to_subscribers() {
         }
         other => panic!("expected SessionUpdated, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn auth_token_enforced_when_configured() {
+    let token: ccpilot::AuthToken = Some(Arc::from("s3cret"));
+    let app = build_router(state(Duration::from_secs(50)), token);
+
+    // Missing token -> 401.
+    let (code, _) = post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/a/proj"})).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+    // Wrong token -> 401.
+    let (code, _) = send_with(&app, "GET", "/api/sessions", None, Some("nope")).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+    // The debug page stays open so it can bootstrap the token from the URL.
+    let (code, _) = send(&app, "GET", "/", None).await;
+    assert_eq!(code, StatusCode::OK);
+
+    // Correct bearer header -> allowed.
+    let (code, _) = send_with(
+        &app,
+        "POST",
+        "/hooks/session-start",
+        Some(json!({"session_id":"s1","cwd":"/a/proj"})),
+        Some("s3cret"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+
+    // Correct query-param token (browser WebSocket path) -> allowed.
+    let (code, _) = send(&app, "GET", "/api/sessions?token=s3cret", None).await;
+    assert_eq!(code, StatusCode::OK);
 }

@@ -20,6 +20,13 @@ pub struct Config {
     /// Drop sessions that have had no hook events for this many hours.
     #[arg(long, default_value_t = 24)]
     pub stale_after_hours: u64,
+
+    /// Optional shared secret. When set, every request except the debug page
+    /// (`GET /`) must present it as `Authorization: Bearer <token>` (or, for the
+    /// WebSocket, a `?token=<token>` query param). Also read from the
+    /// `CCPILOT_TOKEN` environment variable. Unset ⇒ no authentication.
+    #[arg(long, env = "CCPILOT_TOKEN", hide_env_values = true)]
+    pub token: Option<String>,
 }
 
 impl Config {

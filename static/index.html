@@ -110,11 +110,24 @@ function render() {
   }
 }
 
+// Optional bearer token: pass it in the URL fragment, e.g.
+//   http://127.0.0.1:4517/#s3cret   or   /#token=s3cret
+// It is kept in sessionStorage so it survives reloads, and never sent in the
+// query string for REST calls (only as an Authorization header). The WebSocket,
+// which can't set headers in the browser, uses ?token= instead.
+const TOKEN = (() => {
+  let t = location.hash.replace(/^#/, "");
+  if (t.startsWith("token=")) t = t.slice(6);
+  if (t) { sessionStorage.setItem("ccpilot_token", t); return t; }
+  return sessionStorage.getItem("ccpilot_token") || "";
+})();
+const authHeaders = () => TOKEN ? { "Authorization": `Bearer ${TOKEN}` } : {};
+
 async function decide(id, behavior) {
   try {
     const res = await fetch(`/api/decisions/${id}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({ behavior }),
     });
     if (!res.ok) {
@@ -152,7 +165,8 @@ function applyEvent(ev) {
 
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const qs = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : "";
+  const ws = new WebSocket(`${proto}://${location.host}/ws${qs}`);
   ws.onopen = () => { $("status").className = "up"; $("status").textContent = "connected"; };
   ws.onclose = () => {
     $("status").className = "down"; $("status").textContent = "disconnected — retrying";

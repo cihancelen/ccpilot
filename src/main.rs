@@ -4,6 +4,7 @@
 //! Binds strictly to 127.0.0.1. All state is in-memory. See README.md.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
@@ -27,7 +28,8 @@ async fn main() {
     // Background GC for stale sessions.
     tokio::spawn(gc_loop(state.clone(), cfg.clone()));
 
-    let app = build_router(state.clone());
+    let auth: ccpilot::AuthToken = cfg.token.clone().map(Arc::from);
+    let app = build_router(state.clone(), auth.clone());
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -45,6 +47,11 @@ async fn main() {
         "ccpilot listening"
     );
     info!("debug UI: http://{addr}/   ·   websocket: ws://{addr}/ws");
+    if auth.is_some() {
+        info!("authentication: ENABLED (Authorization: Bearer <token>)");
+    } else {
+        warn!("authentication: DISABLED — any local process/browser can reach the API (set --token or CCPILOT_TOKEN to require a bearer token)");
+    }
 
     let server =
         axum::serve(listener, app).with_graceful_shutdown(shutdown_signal(state.clone()));
