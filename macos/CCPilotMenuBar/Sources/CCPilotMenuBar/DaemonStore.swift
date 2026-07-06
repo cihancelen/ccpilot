@@ -140,6 +140,10 @@ final class DaemonStore: ObservableObject {
         case .permissionRequested(let request):
             if !pending.contains(where: { $0.id == request.id }) {
                 pending.append(request)
+                NotificationManager.shared.notifyPermission(
+                    project: request.project,
+                    tool: request.toolName,
+                    message: request.message)
             }
         case .permissionResolved(let requestId, _, _):
             pending.removeAll { $0.id == requestId }

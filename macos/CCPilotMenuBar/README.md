@@ -29,6 +29,28 @@ swift run                      # launches the menu-bar app
 # or open Package.swift in Xcode and Run
 ```
 
+## Package as an app
+
+`swift run` is fine for development but has no bundle identifier, so macOS
+notifications are disabled. To get a real menu-bar app (and banners), build a
+bundle:
+
+```bash
+./build-app.sh                 # -> CCPilotMenuBar.app (LSUIElement, ad-hoc signed)
+open CCPilotMenuBar.app        # or drag it into /Applications
+```
+
+The bundle sets `LSUIElement` (menu-bar only, no Dock icon), a bundle identifier
+(`dev.cihancelen.ccpilot-menubar`), and is ad-hoc code-signed for local use. When
+run this way, settings live under that bundle id in `UserDefaults`.
+
+## Notifications
+
+When run as the `.app` bundle, the client asks for notification permission on
+first launch and posts a banner whenever a new permission prompt arrives
+("Permission needed — &lt;project&gt;: &lt;tool&gt;"). Under `swift run` (no bundle
+id) notifications are silently skipped, so nothing crashes during development.
+
 A shield icon appears in the menu bar. Click it to open the popover:
 
 - **Pending permissions** — each shows the project, tool, message, and the raw
@@ -58,6 +80,8 @@ Sources/CCPilotMenuBar/
   DaemonStore.swift   WebSocket client + REST decisions; @MainActor ObservableObject
   Models.swift        Codable mirrors of the daemon wire types + ServerEvent enum
   Views.swift         MenuContentView, PendingCard, SessionRow, SettingsView
+  Notifications.swift UserNotifications banner on new prompts (bundle-guarded)
+build-app.sh          package the executable into CCPilotMenuBar.app
 ```
 
 ## Notes
@@ -66,6 +90,6 @@ Sources/CCPilotMenuBar/
 - The models are a 1:1 mirror of the Rust `ServerEvent` enum and decode the
   daemon's real output (verified against live JSON, including nested
   `tool_input`).
-- Not yet included (candidates for v2): native `UserNotifications` banners on new
-  prompts, multi-daemon support, and a packaged `.app` bundle with a signed
-  Info.plist (`LSUIElement`).
+- Not yet included (candidates for later): multi-daemon / remote-host support,
+  clicking a banner to open the popover, and Developer ID signing + notarization
+  for distribution (the bundle is ad-hoc signed for local use only).
