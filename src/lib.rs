@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
-    http::{header::AUTHORIZATION, StatusCode},
+    http::{
+        header::{AUTHORIZATION, HOST, ORIGIN},
+        StatusCode,
+    },
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -45,6 +48,68 @@ pub fn build_router(state: AppState, auth: AuthToken) -> Router {
         .route("/ws", get(ws::ws_handler))
         .with_state(state)
         .layer(middleware::from_fn_with_state(auth, auth_guard))
+        // Outermost: runs before the token check, and covers `GET /` too.
+        .layer(middleware::from_fn(local_origin_guard))
+}
+
+/// Rejects requests that a browser made from a page we don't serve.
+///
+/// The token is the real access control, but it isn't always there: running
+/// without one is the documented zero-config default, and in that mode any page
+/// open in your browser can fire a "simple" cross-origin `POST` at
+/// `127.0.0.1:4517` — no preflight, no `Authorization` header needed — and
+/// answer a real permission prompt. The attacker can't read the response, but
+/// with `/api/decisions/{id}` they don't need to.
+///
+/// Two checks, both cheap:
+///
+/// * `Origin`, when present, must be loopback. Browsers attach it to every
+///   cross-origin request (and to same-origin `POST`s), so this catches the
+///   case above. Non-browser callers — `curl`, the Swift client, Claude Code's
+///   hooks — send no `Origin` and pass straight through.
+/// * `Host`, when present, must be loopback. This is the DNS-rebinding case:
+///   `evil.com` resolving to `127.0.0.1` would otherwise let an attacker's page
+///   become same-origin with us, at which point `Origin` alone looks fine.
+async fn local_origin_guard(req: Request, next: Next) -> Response {
+    let forbid = |what: &str| {
+        (
+            StatusCode::FORBIDDEN,
+            format!("forbidden: non-local {what}\n"),
+        )
+            .into_response()
+    };
+
+    if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        // "null" is an opaque origin (sandboxed iframe, file://) — not ours.
+        let host = origin
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(origin);
+        if !is_loopback_authority(host) {
+            return forbid("Origin");
+        }
+    }
+
+    if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_authority(host) {
+            return forbid("Host");
+        }
+    }
+
+    next.run(req).await
+}
+
+/// True when a `host[:port]` authority names this machine's loopback interface.
+fn is_loopback_authority(authority: &str) -> bool {
+    // Strip the port, keeping bracketed IPv6 literals (`[::1]:4517`) intact.
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((v6, _)) => v6,
+            None => return false,
+        },
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Middleware that enforces the shared token when one is configured.

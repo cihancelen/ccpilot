@@ -105,6 +105,12 @@ if os.path.exists(path):
     with open(path) as f:
         cfg = json.load(f)
 
+# The token lives once in `env`, which Claude Code applies to every session and
+# to the subprocesses it spawns, and the hook headers interpolate it from there.
+# Interpolation only resolves names listed in allowedEnvVars — an unlisted one
+# silently becomes an empty string, i.e. a 401 that looks like a broken daemon.
+cfg.setdefault("env", {})["CCPILOT_TOKEN"] = token
+
 hooks = cfg.setdefault("hooks", {})
 for event, endpoint, timeout in EVENTS:
     arr = hooks.setdefault(event, [])
@@ -116,7 +122,8 @@ for event, endpoint, timeout in EVENTS:
         "type": "http",
         "url": f"http://127.0.0.1:{port}/hooks/{endpoint}",
         "timeout": timeout,
-        "headers": {"Authorization": f"Bearer {token}"},
+        "headers": {"Authorization": "Bearer ${CCPILOT_TOKEN}"},
+        "allowedEnvVars": ["CCPILOT_TOKEN"],
     }]})
 
 os.makedirs(os.path.dirname(path), exist_ok=True)

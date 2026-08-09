@@ -258,3 +258,68 @@ async fn auth_token_enforced_when_configured() {
     let (code, _) = send(&app, "GET", "/api/sessions?token=s3cret", None).await;
     assert_eq!(code, StatusCode::OK);
 }
+
+/// A cross-origin browser request must be refused even with no token set —
+/// the tokenless default is exactly where this guard matters, because a
+/// "simple" POST needs no preflight and could answer a real prompt.
+#[tokio::test]
+async fn cross_origin_browser_requests_are_forbidden() {
+    let app = build_router(state(Duration::from_millis(200)), None);
+
+    let hostile = |origin: &'static str| async move {
+        let app = build_router(state(Duration::from_millis(200)), None);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/hooks/session-start")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"session_id":"s1"}).to_string()))
+            .unwrap();
+        app.oneshot(req).await.unwrap().status()
+    };
+
+    assert_eq!(hostile("https://evil.example").await, StatusCode::FORBIDDEN);
+    assert_eq!(hostile("null").await, StatusCode::FORBIDDEN);
+    // Loopback *name* but attacker-controlled port is still us; the port is
+    // irrelevant because same-machine is the trust boundary here.
+    assert_eq!(hostile("http://127.0.0.1:9999").await, StatusCode::OK);
+
+    // DNS rebinding: Origin looks fine, Host betrays it.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/hooks/session-start")
+        .header("host", "evil.example")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"session_id":"s1"}).to_string()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// The guard must not break the clients that actually exist: Claude Code hooks
+/// and the Swift app send no Origin, and the debug page sends a loopback one.
+#[tokio::test]
+async fn local_clients_pass_the_origin_guard() {
+    let app = build_router(state(Duration::from_millis(200)), None);
+
+    // No Origin, no Host (curl / native client).
+    let (code, _) = post(&app, "/hooks/session-start", json!({"session_id":"s1","cwd":"/a/p"})).await;
+    assert_eq!(code, StatusCode::OK);
+
+    for authority in ["127.0.0.1:4517", "localhost:4517", "[::1]:4517"] {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/sessions")
+            .header("origin", format!("http://{authority}"))
+            .header("host", authority)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK,
+            "{authority} should be accepted"
+        );
+    }
+}

@@ -102,10 +102,18 @@ tail -f ~/Library/Logs/ccpilot.log
 Both agents appear in System Settings › General › Login Items under "Allow in
 the Background", where they can be switched off without uninstalling.
 
-> The token is written **literally** into the hook headers rather than as
-> `${CCPILOT_TOKEN}`. Env-var expansion depends on `claude` inheriting the
-> variable, and when it doesn't the hooks fail with a silent `401` — a literal
-> value always works. Both files are chmod `600` as a result.
+> The token is stored **once**, under the `env` key of `settings.json`, and the
+> hook headers interpolate it as `${CCPILOT_TOKEN}`. Claude Code applies `env` to
+> every session and to the subprocesses it spawns, so this is more dependable
+> than exporting from a shell profile — the hooks get it however `claude` was
+> started. Interpolation only resolves names listed in the hook's
+> `allowedEnvVars`; an unlisted one becomes an empty string, which reaches the
+> daemon as a silent `401`, so the script always writes the two together.
+>
+> Note the trade-off: `env` also hands the token to every command Claude runs and
+> every MCP server it starts. Since `settings.json` is readable by the same user
+> anyway, this costs little in practice — but it is a wider blast radius than
+> pasting the literal into each of the six headers. The file is chmod `600`.
 
 ---
 
@@ -139,14 +147,53 @@ If the daemon isn't running (or is slow), Claude Code treats the hook as a
 non-blocking error and continues normally — so leaving these hooks configured is
 safe even when `ccpilot` is off.
 
+### When hooks don't fire
+
+Both likely causes fail *silently*, so check them before suspecting the daemon:
+
+1. **The settings file didn't load.** A `settings.json` with invalid JSON is
+   skipped without an error. Run `/status` in Claude Code and look at "Setting
+   sources" — if your file isn't listed, it never loaded. `python3 -m json.tool
+   ~/.claude/settings.json` will point at the syntax error.
+2. **The token didn't interpolate.** The daemon answers `401` and the hook is
+   treated as a non-blocking error, so nothing surfaces in the terminal.
+   `grep unauthorized ~/Library/Logs/ccpilot.log` shows it. Usually the hook is
+   missing `"allowedEnvVars": ["CCPILOT_TOKEN"]`.
+
+Settings are re-read when the file changes, so hook edits take effect without
+restarting the session. Scope also matters: a project's
+`.claude/settings.local.json` beats `.claude/settings.json`, which beats
+`~/.claude/settings.json` — handy for trying hooks against one repo before
+promoting them to your user settings.
+
+---
+
+## Browser protection (always on)
+
+The daemon binds to `127.0.0.1`, which keeps other machines out but not the
+browser already running on yours. A page on any site can send a *simple*
+cross-origin `POST` to `http://127.0.0.1:4517` — no preflight, no headers it
+isn't allowed to set — and while it can't read the reply, `POST
+/api/decisions/{id}` doesn't need one to approve a real permission prompt.
+
+So every request is checked before the token is even considered:
+
+- an `Origin` header, if present, must be loopback. Browsers attach it to
+  cross-origin requests and to same-origin `POST`s; `curl`, the Swift client and
+  Claude Code's hooks send none and pass straight through.
+- a `Host` header, if present, must be loopback too — that's the DNS-rebinding
+  case, where `evil.com` resolves to `127.0.0.1` so `Origin` looks legitimate.
+
+Anything else gets `403`. This matters most when no token is set, which is the
+zero-config default below.
+
 ---
 
 ## Authentication (optional)
 
-The daemon binds to `127.0.0.1` only, but any local process — including a web
-page open in your browser — can still reach `http://127.0.0.1:4517`. To stop a
-random site from reading your sessions or answering permission prompts, set a
-shared token:
+The `Origin` check stops browsers; it does nothing about other local processes.
+Any program running as you can reach `http://127.0.0.1:4517`. To stop one from
+reading your sessions or answering permission prompts, set a shared token:
 
 ```bash
 CCPILOT_TOKEN=$(openssl rand -hex 16) ./target/release/ccpilot
@@ -160,14 +207,21 @@ When set, every route except the debug page (`GET /`) requires the token as
 `Authorization: Bearer <token>`. The browser WebSocket, which can't set headers,
 uses a `?token=<token>` query param instead.
 
-- **Claude Code hooks:** add the header (and allow the env var) to each hook in
-  `~/.claude/settings.json`:
+- **Claude Code hooks:** define the token once at the top level of
+  `~/.claude/settings.json`, then interpolate it into each hook. `allowedEnvVars`
+  is not optional — without it the reference resolves to an empty string.
 
+  ```jsonc
+  {
+    "env": { "CCPILOT_TOKEN": "…" },
+    "hooks": { /* … */ }
+  }
+  ```
   ```jsonc
   {
     "type": "http",
     "url": "http://127.0.0.1:4517/hooks/permission-request",
-    "timeout": 55,
+    "timeout": 25,
     "headers": { "Authorization": "Bearer ${CCPILOT_TOKEN}" },
     "allowedEnvVars": ["CCPILOT_TOKEN"]
   }
@@ -176,11 +230,13 @@ uses a `?token=<token>` query param instead.
 - **Debug page:** open it with the token in the URL fragment —
   `http://127.0.0.1:4517/#my-secret` (kept in `sessionStorage`, sent as a header
   for REST and `?token=` for the WebSocket).
-- **SwiftUI client (later):** send `Authorization: Bearer <token>` on REST and on
-  the WebSocket upgrade (native clients can set the header directly).
+- **SwiftUI client:** put the token in Settings › Token (the install script does
+  this for you). It goes out as `Authorization: Bearer <token>` on REST and as
+  `?token=` on the WebSocket URL.
 
-With no token configured the daemon logs a warning and runs fully open (the
-zero-config local default).
+With no token configured the daemon logs a warning and accepts any local caller
+(the zero-config default). Browsers are still turned away by the `Origin` check
+above, but nothing stops another process on your machine.
 
 ---
 
