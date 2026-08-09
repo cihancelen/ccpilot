@@ -99,6 +99,10 @@ swift make-icon.swift && iconutil -c icns AppIcon.iconset -o AppIcon.icns
 ## Notes
 
 - Runs as an "accessory" app (no Dock icon), menu-bar only.
+- [`scripts/install-daemon.sh`](../../scripts/install-daemon.sh) installs a
+  `launchd` agent that opens the app at login. It deliberately omits `KeepAlive`,
+  so **Quit** actually quits; bring it back with
+  `launchctl kickstart gui/$(id -u)/dev.cihancelen.ccpilot-menubar`.
 - The models are a 1:1 mirror of the Rust `ServerEvent` enum and decode the
   daemon's real output (verified against live JSON, including nested
   `tool_input`).

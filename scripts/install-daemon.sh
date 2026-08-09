@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Install ccpilot as a launchd user agent, with a shared bearer token wired into
+# Install ccpilot as launchd user agents — the daemon as a background service,
+# the menu-bar client as a login item — with a shared bearer token wired into
 # both the daemon and the Claude Code hooks.
 #
-#   ./scripts/install-daemon.sh            # token + launchd + Claude Code hooks
+#   ./scripts/install-daemon.sh            # token + agents + Claude Code hooks
 #   ./scripts/install-daemon.sh --no-hooks # skip touching ~/.claude/settings.json
 #   ./scripts/install-daemon.sh --uninstall
 #
-# Idempotent: re-running reuses the existing token and replaces the agent.
+# Idempotent: re-running reuses the existing token and replaces the agents.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +18,11 @@ LOG="$HOME/Library/Logs/ccpilot.log"
 BINARY="$REPO/target/release/ccpilot"
 SETTINGS="$HOME/.claude/settings.json"
 PORT=4517
+
+# Menu-bar client, started at login by its own agent.
+APP_LABEL="dev.cihancelen.ccpilot-menubar"
+APP_PLIST="$HOME/Library/LaunchAgents/$APP_LABEL.plist"
+APP="$REPO/macos/CCPilotMenuBar/CCPilotMenuBar.app"
 
 # How long the daemon holds a permission hook waiting for a decision from the
 # menu-bar app. This is the "how disruptive is an unanswered prompt" knob: until
@@ -29,11 +35,13 @@ HOOK_TIMEOUT=$((DECISION_TIMEOUT + 5))
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 uninstall() {
-    say "unloading $LABEL"
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    rm -f "$PLIST"
-    say "removed $PLIST"
-    say "left in place: $TOKEN_FILE, hooks in $SETTINGS"
+    for label in "$LABEL" "$APP_LABEL"; do
+        say "unloading $label"
+        launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    done
+    rm -f "$PLIST" "$APP_PLIST"
+    say "removed both agents from ~/Library/LaunchAgents"
+    say "left in place: $TOKEN_FILE, hooks in $SETTINGS, the running app"
     exit 0
 }
 
@@ -121,9 +129,24 @@ PY
 fi
 
 # --- menu-bar client ------------------------------------------------------
-defaults write dev.cihancelen.ccpilot-menubar token -string "$TOKEN"
-defaults write dev.cihancelen.ccpilot-menubar port -int "$PORT"
+defaults write "$APP_LABEL" token -string "$TOKEN"
+defaults write "$APP_LABEL" port -int "$PORT"
 say "menu-bar client configured (restart it to pick up the token)"
+
+if [[ ! -d "$APP" ]]; then
+    say "building $APP"
+    (cd "$REPO/macos/CCPilotMenuBar" && ./build-app.sh >/dev/null)
+fi
+
+# Login item for the client. Points at the bundle in this repo, so a later
+# ./build-app.sh is picked up at the next login without reinstalling.
+sed -e "s|__APP__|$APP|g" \
+    "$REPO/macos/launchd/$APP_LABEL.plist" > "$APP_PLIST"
+
+launchctl bootout "gui/$(id -u)/$APP_LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$APP_PLIST"
+launchctl enable "gui/$(id -u)/$APP_LABEL"
+say "menu-bar client will open at login"
 
 # launchctl bootstrap returns before the process has bound the port, so poll.
 for _ in $(seq 1 20); do

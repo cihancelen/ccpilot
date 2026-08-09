@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd template that opens the menu-bar client at login.
+  `scripts/install-daemon.sh` copies this into ~/Library/LaunchAgents,
+  substituting __APP__.
+
+  Two deliberate differences from the daemon's agent:
+
+  * No KeepAlive. The app has a Quit button, and KeepAlive would relaunch it
+    the instant the user quit — the job is only here to start it at login.
+  * It runs `open -a` rather than the executable inside the bundle, so
+    LaunchServices starts it as a proper GUI app. That command exits straight
+    away, which is why the job must not be kept alive.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.cihancelen.ccpilot-menubar</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/open</string>
+        <string>-a</string>
+        <string>__APP__</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

@@ -55,8 +55,8 @@ real UI ships later as SwiftUI.**
 ## Install as a background service (recommended)
 
 One script wires up everything on a Mac — a generated token, a `launchd` agent
-that keeps the daemon running across reboots, the Claude Code hooks, and the
-menu-bar client's settings:
+that keeps the daemon running across reboots, a second agent that opens the
+menu-bar client at login, the Claude Code hooks, and the client's settings:
 
 ```bash
 ./scripts/install-daemon.sh              # token + launchd + hooks + client
@@ -64,7 +64,7 @@ menu-bar client's settings:
 ./scripts/install-daemon.sh --uninstall  # remove the launchd agent
 ```
 
-It is idempotent — re-running reuses the existing token, replaces the agent, and
+It is idempotent — re-running reuses the existing token, replaces the agents, and
 rewrites the hook entries rather than stacking duplicates. It backs up
 `~/.claude/settings.json` before touching it.
 
@@ -73,9 +73,17 @@ What it creates:
 | Path                                             | Contents                                    |
 | ------------------------------------------------ | ------------------------------------------- |
 | `~/.config/ccpilot/token`                        | the shared bearer token (mode `600`)        |
-| `~/Library/LaunchAgents/dev.cihancelen.ccpilot.plist` | agent, `RunAtLoad` + `KeepAlive` (mode `600` — holds the token) |
+| `~/Library/LaunchAgents/dev.cihancelen.ccpilot.plist` | daemon agent, `RunAtLoad` + `KeepAlive` (mode `600` — holds the token) |
+| `~/Library/LaunchAgents/dev.cihancelen.ccpilot-menubar.plist` | login item for the menu-bar client |
 | `~/Library/Logs/ccpilot.log`                     | daemon stdout/stderr                        |
 | `~/.claude/settings.json`                        | the six hooks, each with an `Authorization` header (mode `600`) |
+
+The client's agent runs `open -a` on the bundle and **does not** set `KeepAlive`:
+the app has a Quit button, and keeping it alive would relaunch it the moment you
+quit. So it starts at login and otherwise stays out of the way — relaunch it by
+hand with `launchctl kickstart gui/$(id -u)/dev.cihancelen.ccpilot-menubar`.
+Both agents point into this repo, so a later `cargo build --release` or
+`macos/CCPilotMenuBar/build-app.sh` is picked up without reinstalling.
 
 The agent runs with a **20s** decision timeout rather than the binary's default
 50s: until it elapses an unanswered prompt shows nothing in the terminal, and 50s
@@ -87,9 +95,12 @@ The agent points at `target/release/ccpilot` **in this repo**, so a later
 `cargo build --release` is picked up on the next restart. Manage it with:
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/dev.cihancelen.ccpilot   # restart
+launchctl kickstart -k gui/$(id -u)/dev.cihancelen.ccpilot   # restart the daemon
 tail -f ~/Library/Logs/ccpilot.log
 ```
+
+Both agents appear in System Settings › General › Login Items under "Allow in
+the Background", where they can be switched off without uninstalling.
 
 > The token is written **literally** into the hook headers rather than as
 > `${CCPILOT_TOKEN}`. Env-var expansion depends on `claude` inheriting the
@@ -351,7 +362,7 @@ hooks/settings-snippet.json   ready-to-merge Claude Code hooks
 scripts/install-daemon.sh     token + launchd agent + hooks + client settings
 scripts/simulate.sh           end-to-end curl driver (fake session + permission)
 scripts/live-test.sh          real headless `claude` session against the daemon
-macos/launchd/                launchd plist template used by install-daemon.sh
+macos/launchd/                launchd plist templates (daemon + client login item)
 macos/CCPilotMenuBar/         SwiftUI menu-bar client (Swift Package)
 ```
 
