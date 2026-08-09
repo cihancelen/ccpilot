@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd template for the ccpilot daemon. `scripts/install-daemon.sh` copies
+  this into ~/Library/LaunchAgents, substituting __BINARY__, __TOKEN__, __LOG__,
+  __PORT__ and __DECISION_TIMEOUT__. Change the values in that script, not here
+  and not in the installed copy — the Claude Code PermissionRequest hook timeout
+  is derived from __DECISION_TIMEOUT__ and the two must stay in step.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.cihancelen.ccpilot</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__BINARY__</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>CCPILOT_TOKEN</key>
+        <string>__TOKEN__</string>
+        <key>CCPILOT_PORT</key>
+        <string>__PORT__</string>
+        <key>CCPILOT_DECISION_TIMEOUT</key>
+        <string>__DECISION_TIMEOUT__</string>
+        <key>RUST_LOG</key>
+        <string>ccpilot=info</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Don't hammer launchd if the binary is missing or crashes on boot. -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>__LOG__</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG__</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

@@ -72,6 +72,10 @@ If the daemon runs with `--token`/`CCPILOT_TOKEN`, put the same value in the
 Settings **Token** field. It's sent as `Authorization: Bearer <token>` for REST
 and as `?token=<token>` on the WebSocket URL.
 
+The repo's [`scripts/install-daemon.sh`](../../scripts/install-daemon.sh) fills
+this in for you (it writes `token` and `port` into the app's `UserDefaults`);
+restart the app afterwards so it reconnects with them.
+
 ## Layout
 
 ```

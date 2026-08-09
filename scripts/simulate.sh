@@ -9,6 +9,9 @@
 #
 # Env:
 #   HOST   host:port of the daemon (default 127.0.0.1:4517)
+#   CCPILOT_TOKEN  bearer token, if the daemon runs with --token. Defaults to
+#                  the contents of ~/.config/ccpilot/token when that file exists
+#                  (which is where scripts/install-daemon.sh puts it).
 #
 # Note: the daemon only *holds* a permission request while a UI (WebSocket)
 # client is connected; with none attached it falls back to "ask" immediately
@@ -20,6 +23,16 @@ set -euo pipefail
 
 HOST="${HOST:-127.0.0.1:4517}"
 BASE="http://${HOST}"
+
+TOKEN_FILE="$HOME/.config/ccpilot/token"
+if [[ -z "${CCPILOT_TOKEN:-}" && -s "$TOKEN_FILE" ]]; then
+  CCPILOT_TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+fi
+AUTH=()
+[[ -n "${CCPILOT_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer ${CCPILOT_TOKEN}")
+# macOS ships bash 3.2, where "${AUTH[@]}" on an *empty* array trips `set -u`,
+# hence the ${AUTH[@]+"${AUTH[@]}"} form at every call site below.
+
 DECISION="${1:-allow}"
 SESSION_ID="sim-$$-$(date +%s)"
 CWD="/Users/you/Projects/demo-app"
@@ -39,6 +52,7 @@ fi
 post() { # post <path> <json>
   curl -sS -X POST "${BASE}$1" \
     -H 'Content-Type: application/json' \
+    ${AUTH[@]+"${AUTH[@]}"} \
     -d "$2"
 }
 
@@ -49,12 +63,14 @@ echo "==> daemon: ${BASE}   session: ${SESSION_ID}   decision: ${DECISION}"
 # ---------------------------------------------------------------------------
 WS_PORT="${HOST##*:}"
 WS_HOST="${HOST%%:*}"
-python3 - "$WS_HOST" "$WS_PORT" <<'PY' &
-import base64, os, socket, sys
-host, port = sys.argv[1], int(sys.argv[2])
+python3 - "$WS_HOST" "$WS_PORT" "${CCPILOT_TOKEN:-}" <<'PY' &
+import base64, os, socket, sys, urllib.parse
+host, port, token = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 key = base64.b64encode(os.urandom(16)).decode()
+# The daemon accepts the token as a query param on /ws (browsers can't set headers).
+path = "/ws" + (f"?token={urllib.parse.quote(token)}" if token else "")
 req = (
-    f"GET /ws HTTP/1.1\r\nHost: {host}:{port}\r\n"
+    f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
     "Upgrade: websocket\r\nConnection: Upgrade\r\n"
     f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
 )
@@ -108,10 +124,16 @@ PR_PID=$!
 # ---------------------------------------------------------------------------
 # 4. Find the pending request_id and resolve it.
 # ---------------------------------------------------------------------------
+# Match on OUR session_id — with real Claude Code hooks installed, /api/pending
+# can also hold genuine prompts from live sessions, and answering one of those
+# by accident would allow/deny a real tool call.
 REQUEST_ID=""
 for _ in $(seq 1 20); do
-  REQUEST_ID="$(curl -sS "${BASE}/api/pending" \
-    | python3 -c 'import sys,json; a=json.load(sys.stdin); print(a[0]["request_id"] if a else "")')"
+  REQUEST_ID="$(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${BASE}/api/pending" \
+    | SIM_SESSION="$SESSION_ID" python3 -c 'import sys, json, os
+sid = os.environ["SIM_SESSION"]
+mine = [r for r in json.load(sys.stdin) if r.get("session_id") == sid]
+print(mine[0]["request_id"] if mine else "")')"
   [[ -n "$REQUEST_ID" ]] && break
   sleep 0.2
 done
@@ -145,7 +167,7 @@ post /hooks/stop "$(cat <<JSON
 JSON
 )"; echo
 echo "==> session state now:"
-curl -sS "${BASE}/api/sessions" \
+curl -sS ${AUTH[@]+"${AUTH[@]}"} "${BASE}/api/sessions" \
   | python3 -c 'import sys,json
 for s in json.load(sys.stdin):
     print("     " + s["session_id"] + " -> " + s["state"])'

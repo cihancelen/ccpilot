@@ -52,9 +52,56 @@ real UI ships later as SwiftUI.**
 
 ---
 
+## Install as a background service (recommended)
+
+One script wires up everything on a Mac — a generated token, a `launchd` agent
+that keeps the daemon running across reboots, the Claude Code hooks, and the
+menu-bar client's settings:
+
+```bash
+./scripts/install-daemon.sh              # token + launchd + hooks + client
+./scripts/install-daemon.sh --no-hooks   # leave ~/.claude/settings.json alone
+./scripts/install-daemon.sh --uninstall  # remove the launchd agent
+```
+
+It is idempotent — re-running reuses the existing token, replaces the agent, and
+rewrites the hook entries rather than stacking duplicates. It backs up
+`~/.claude/settings.json` before touching it.
+
+What it creates:
+
+| Path                                             | Contents                                    |
+| ------------------------------------------------ | ------------------------------------------- |
+| `~/.config/ccpilot/token`                        | the shared bearer token (mode `600`)        |
+| `~/Library/LaunchAgents/dev.cihancelen.ccpilot.plist` | agent, `RunAtLoad` + `KeepAlive` (mode `600` — holds the token) |
+| `~/Library/Logs/ccpilot.log`                     | daemon stdout/stderr                        |
+| `~/.claude/settings.json`                        | the six hooks, each with an `Authorization` header (mode `600`) |
+
+The agent runs with a **20s** decision timeout rather than the binary's default
+50s: until it elapses an unanswered prompt shows nothing in the terminal, and 50s
+of silence is a long time to wait when you aren't looking at the menu bar. Change
+`DECISION_TIMEOUT` in `scripts/install-daemon.sh` and re-run — the script derives
+the `PermissionRequest` hook timeout from it (`+5s`), so the two can't drift apart.
+
+The agent points at `target/release/ccpilot` **in this repo**, so a later
+`cargo build --release` is picked up on the next restart. Manage it with:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/dev.cihancelen.ccpilot   # restart
+tail -f ~/Library/Logs/ccpilot.log
+```
+
+> The token is written **literally** into the hook headers rather than as
+> `${CCPILOT_TOKEN}`. Env-var expansion depends on `claude` inheriting the
+> variable, and when it doesn't the hooks fail with a silent `401` — a literal
+> value always works. Both files are chmod `600` as a result.
+
+---
+
 ## Wire up Claude Code
 
-Merge the `hooks` block from [`hooks/settings-snippet.json`](hooks/settings-snippet.json)
+The install script above does this for you. To do it by hand instead, merge the
+`hooks` block from [`hooks/settings-snippet.json`](hooks/settings-snippet.json)
 into `~/.claude/settings.json`.
 
 If you already have a `hooks` section, merge key-by-key (each event is an array —
@@ -94,6 +141,9 @@ shared token:
 CCPILOT_TOKEN=$(openssl rand -hex 16) ./target/release/ccpilot
 # or: ./target/release/ccpilot --token my-secret
 ```
+
+`scripts/install-daemon.sh` sets this up for you and keeps the token in
+`~/.config/ccpilot/token`; the scripts below read that file automatically.
 
 When set, every route except the debug page (`GET /`) requires the token as
 `Authorization: Bearer <token>`. The browser WebSocket, which can't set headers,
@@ -217,7 +267,12 @@ With the daemon running:
 The script fakes the session lifecycle, opens a throwaway WebSocket connection
 (so the daemon holds the permission request rather than falling straight back to
 `ask`), resolves the request via `POST /api/decisions/{id}`, and prints the exact
-hook body Claude Code would have received.
+hook body Claude Code would have received. It only ever resolves a request
+belonging to its own fake session, so it can't answer a real prompt that happens
+to be pending at the same time.
+
+If the daemon runs with a token, the script picks it up from
+`~/.config/ccpilot/token`, or from `CCPILOT_TOKEN` in the environment.
 
 You can also drive it by hand — open <http://127.0.0.1:4517/> in a browser (that
 tab is a UI client), then in another terminal:
@@ -293,8 +348,10 @@ src/
 tests/api.rs   in-process integration tests (lifecycle, hold/allow/deny/timeout, 404)
 static/index.html   throwaway debug UI
 hooks/settings-snippet.json   ready-to-merge Claude Code hooks
+scripts/install-daemon.sh     token + launchd agent + hooks + client settings
 scripts/simulate.sh           end-to-end curl driver (fake session + permission)
 scripts/live-test.sh          real headless `claude` session against the daemon
+macos/launchd/                launchd plist template used by install-daemon.sh
 macos/CCPilotMenuBar/         SwiftUI menu-bar client (Swift Package)
 ```
 
