@@ -48,8 +48,11 @@ run this way, settings live under that bundle id in `UserDefaults`.
 
 When run as the `.app` bundle, the client asks for notification permission on
 first launch and posts a banner whenever a new permission prompt arrives
-("Permission needed — &lt;project&gt;: &lt;tool&gt;"). Under `swift run` (no bundle
-id) notifications are silently skipped, so nothing crashes during development.
+("Permission needed — &lt;project&gt;: &lt;tool&gt;"). **Clicking the banner opens the
+popover**, so the prompt that pulled you in is right there to answer. Banners
+also appear while the popover is already open, rather than being swallowed
+because the app happens to be frontmost. Under `swift run` (no bundle id)
+notifications are silently skipped, so nothing crashes during development.
 
 A shield icon appears in the menu bar. Click it to open the popover:
 
@@ -80,11 +83,12 @@ restart the app afterwards so it reconnects with them.
 
 ```
 Sources/CCPilotMenuBar/
-  CCPilotApp.swift    @main App + MenuBarExtra; AppDelegate sets accessory policy
-  DaemonStore.swift   WebSocket client + REST decisions; @MainActor ObservableObject
-  Models.swift        Codable mirrors of the daemon wire types + ServerEvent enum
-  Views.swift         MenuContentView, PendingCard, SessionRow, SettingsView
-  Notifications.swift UserNotifications banner on new prompts (bundle-guarded)
+  CCPilotApp.swift      @main App; AppDelegate sets accessory policy + wiring
+  MenuBarController.swift  NSStatusItem + NSPopover hosting the SwiftUI content
+  DaemonStore.swift     WebSocket client + REST decisions; @MainActor ObservableObject
+  Models.swift          Codable mirrors of the daemon wire types + ServerEvent enum
+  Views.swift           MenuContentView, PendingCard, SessionRow, SettingsView
+  Notifications.swift   UserNotifications banners + tap handling (bundle-guarded)
 build-app.sh          package the executable into CCPilotMenuBar.app
 make-icon.swift       regenerate AppIcon.icns (indigo shield + checkmark)
 AppIcon.icns          app icon bundled by build-app.sh
@@ -106,6 +110,10 @@ swift make-icon.swift && iconutil -c icns AppIcon.iconset -o AppIcon.icns
 - The models are a 1:1 mirror of the Rust `ServerEvent` enum and decode the
   daemon's real output (verified against live JSON, including nested
   `tool_input`).
+- The status item is plain AppKit (`NSStatusItem` + `NSPopover`) rather than
+  SwiftUI's `MenuBarExtra`. `MenuBarExtra` has no public way to open its popover,
+  and opening it on a banner tap would mean reaching for its private status item
+  through KVC. The content is still the same SwiftUI view, hosted in the popover.
 - Not yet included (candidates for later): multi-daemon / remote-host support,
-  clicking a banner to open the popover, and Developer ID signing + notarization
-  for distribution (the bundle is ad-hoc signed for local use only).
+  and Developer ID signing + notarization for distribution (the bundle is ad-hoc
+  signed for local use only).
